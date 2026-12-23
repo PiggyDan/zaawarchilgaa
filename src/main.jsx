@@ -1,14 +1,16 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import {
   AlertCircle,
+  ArrowLeft,
+  ArrowRight,
   Building2,
   Bus,
   Car,
   Check,
   CheckCircle2,
   ChevronDown,
-  ClipboardList,
   Ellipsis,
   PhoneCall,
   Plus,
@@ -16,12 +18,12 @@ import {
   ShieldCheck,
   Trash2,
   Upload,
-  Users,
   X
 } from "lucide-react";
 import govikhangaiLogo from "./assets/logos/GKK.png";
 import tsagaanhadLogo from "./assets/logos/tsagaanhad.png";
 import guulingoviLogo from "./assets/logos/guulingovi.png";
+import { HeroScene } from "./HeroScene.jsx";
 import { WeatherReport } from "./WeatherReport.jsx";
 import "./styles.css";
 
@@ -112,6 +114,43 @@ function readScaledImage(file) {
   });
 }
 
+/**
+ * Shows the browser's required/format messages in Mongolian. The rules stay
+ * the native ones declared on each input; only the wording changes.
+ */
+function localizeInvalid(e) {
+  const input = e.target;
+  input.setCustomValidity("");
+  if (input.validity.valueMissing) {
+    input.setCustomValidity(input.tagName === "SELECT" ? "Жагсаалтаас сонгоно уу." : "Энэ талбарыг бөглөнө үү.");
+  } else if (input.validity.patternMismatch && input.title) {
+    input.setCustomValidity(input.title);
+  }
+}
+
+/**
+ * Drops earlier messages before the browser validates again. A message left
+ * on an input would keep it invalid even after its value was corrected.
+ */
+function clearInvalidMessages(form) {
+  for (const input of form.elements) input.setCustomValidity?.("");
+}
+
+/** Leans a card towards the pointer; the angles are applied in CSS. */
+const tilt = {
+  onPointerMove: (e) => {
+    if (e.pointerType !== "mouse") return;
+    const card = e.currentTarget;
+    const box = card.getBoundingClientRect();
+    card.style.setProperty("--tx", ((e.clientX - box.left) / box.width - 0.5).toFixed(3));
+    card.style.setProperty("--ty", ((e.clientY - box.top) / box.height - 0.5).toFixed(3));
+  },
+  onPointerLeave: (e) => {
+    e.currentTarget.style.removeProperty("--tx");
+    e.currentTarget.style.removeProperty("--ty");
+  }
+};
+
 function CompanyLogo({ companyName }) {
   const selectedCompany = companyMap[companyName] || companyOptions[0];
 
@@ -147,6 +186,12 @@ function App() {
 
   const [form, setForm] = useState(initialForm);
 
+  // The step on screen. Every step stays mounted, so the browser validates
+  // the whole form on submit exactly as it would on a single page.
+  const [activeStep, setActiveStep] = useState(0);
+  const [stepDirection, setStepDirection] = useState("forward");
+  const invalidShown = useRef(false);
+
   const needsVehicleDetails = form.transport !== "АТҮТ / Нийтийн тээвэр";
 
   useEffect(() => {
@@ -155,11 +200,17 @@ function App() {
     return () => clearTimeout(timer);
   }, [toast]);
 
+  // Cards are keyed by position, so after a removal an input can hold another
+  // traveller's value along with the removed one's validation message.
+  useEffect(() => {
+    const travelForm = document.getElementById("travelForm");
+    if (travelForm) clearInvalidMessages(travelForm);
+  }, [employees.length]);
+
   const steps = [
     {
       id: "basic",
       title: "Үндсэн мэдээлэл",
-      icon: ClipboardList,
       done:
         Boolean(form.department && form.travelDate && form.direction) &&
         (form.direction !== "Бусад" || Boolean(form.otherDirection.trim()))
@@ -167,7 +218,6 @@ function App() {
     {
       id: "transport",
       title: "Тээврийн хэрэгсэл",
-      icon: Car,
       done:
         Boolean(form.transport) &&
         (!needsVehicleDetails ||
@@ -181,7 +231,6 @@ function App() {
     {
       id: "employees",
       title: "Зорчих ажилтан",
-      icon: Users,
       done: employees.every(
         (employee) => employee.name.trim() && employee.position.trim() && employee.phone.trim()
       )
@@ -189,7 +238,6 @@ function App() {
     {
       id: "safety",
       title: "Зааварчилгаа ба гарын үсэг",
-      icon: ShieldCheck,
       done: Boolean(signature && accepted)
     }
   ];
@@ -223,8 +271,45 @@ function App() {
     setEmployees(employees.filter((_, i) => i !== index));
   };
 
-  const scrollToStep = (id) => {
-    document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
+  const showStep = (index) => {
+    setStepDirection(index < activeStep ? "back" : "forward");
+    setActiveStep(index);
+  };
+
+  const goToStep = (index) => {
+    flushSync(() => showStep(index));
+    document.getElementById("steps").scrollIntoView({ behavior: "smooth", block: "start" });
+    document.querySelector(`#${steps[index].id} h2`).focus({ preventScroll: true });
+  };
+
+  /** Moves on once the browser is satisfied with the fields on this step. */
+  const goToNextStep = () => {
+    const travelForm = document.getElementById("travelForm");
+    clearInvalidMessages(travelForm);
+    const fields = document.getElementById(steps[activeStep].id).querySelectorAll("input, select");
+    const invalid = [...fields].find((field) => !field.checkValidity());
+    if (invalid) {
+      invalid.reportValidity();
+      return;
+    }
+    goToStep(activeStep + 1);
+  };
+
+  /**
+   * On submit the browser reports every invalid field in order. Opening the
+   * first one's step right away lets the browser focus it and show its message.
+   */
+  const handleInvalid = (e) => {
+    localizeInvalid(e);
+    const section = e.target.closest(".section");
+    if (invalidShown.current) {
+      // Still blocks the submit; only skips a message nobody could see.
+      if (section?.hidden) e.preventDefault();
+      return;
+    }
+    invalidShown.current = true;
+    const index = steps.findIndex((step) => step.id === section?.id);
+    if (index !== -1 && index !== activeStep) flushSync(() => showStep(index));
   };
 
   const submit = async (e) => {
@@ -258,8 +343,8 @@ function App() {
 
     if (missing.length > 0) {
       setToast(`Дутуу байна: ${missing[0]}`);
-      const firstIncomplete = steps.find((step) => !step.done);
-      if (firstIncomplete) scrollToStep(firstIncomplete.id);
+      const firstIncomplete = steps.findIndex((step) => !step.done);
+      if (firstIncomplete !== -1) goToStep(firstIncomplete);
       return;
     }
 
@@ -303,6 +388,7 @@ function App() {
       setEmployees([emptyEmployee()]);
       setForm(initialForm);
       setShowSafety(false);
+      setActiveStep(0);
       window.scrollTo({ top: 0, behavior: "smooth" });
     } catch (error) {
       setToast(error.message || "Илгээхэд асуудал гарлаа. Та дахин оролдоно уу.");
@@ -325,8 +411,9 @@ function App() {
 
   if (submitted) {
     return (
-      <div className="app">
+      <div className="app app--success">
         <AppBar company={form.company} />
+        <HeroScene />
         <main className="successPage">
           <div className={weatherQuery ? "successCard successCard--weather" : "successCard"}>
             <div className="successIcon">
@@ -353,69 +440,51 @@ function App() {
 
   return (
     <div className="app">
-      <AppBar company={form.company} progress={progress} />
+      <AppBar company={form.company} />
+
+      <HeroScene>
+        <div className="heroCopy">
+          <p>Аюулгүй ажиллагаа</p>
+          <h1>АТҮТ болон замын унаагаар зорчих үеийн аюулгүй ажиллагааны зааварчилгаа</h1>
+        </div>
+      </HeroScene>
+
+      <nav className="stepNav" id="steps" aria-label="Алхам">
+        {steps.map((step, index) => (
+          <button
+            type="button"
+            key={step.id}
+            className={`stepLink ${step.done ? "isDone" : ""} ${index === activeStep ? "isActive" : ""}`}
+            aria-current={index === activeStep ? "step" : undefined}
+            onClick={() => goToStep(index)}
+          >
+            <span className="stepBadge">
+              {step.done ? <Check size={16} strokeWidth={3} /> : index + 1}
+            </span>
+            <span className="stepLabel">{step.title}</span>
+          </button>
+        ))}
+      </nav>
 
       <div className="layout">
-        <aside className="sidebar">
-          <div className="sideCard">
-            <div className="sideProgressHead">
-              <span>Явц</span>
-              <strong>
-                {doneCount}/{steps.length}
-              </strong>
-            </div>
-            <div className="progressTrack">
-              <div className="progressFill" style={{ width: `${progress}%` }} />
-            </div>
-            <nav className="stepNav">
-              {steps.map((step, index) => (
-                <button
-                  type="button"
-                  key={step.id}
-                  className={`stepLink ${step.done ? "isDone" : ""}`}
-                  onClick={() => scrollToStep(step.id)}
-                >
-                  <span className="stepBadge">
-                    {step.done ? <Check size={14} strokeWidth={3} /> : index + 1}
-                  </span>
-                  <span>{step.title}</span>
-                </button>
-              ))}
-            </nav>
-          </div>
-
-          <div className="sideCard">
-            <div className="emergencyHead">
-              <PhoneCall size={16} /> Яаралтай үед
-            </div>
-            <EmergencyList />
-          </div>
-        </aside>
-
         <main className="content">
-          <header className="hero">
-            <div className="heroLogo">
-              <CompanyLogo companyName={form.company} />
-            </div>
-            <div className="heroText">
-              <span className="eyebrow">Аюулгүй ажиллагаа</span>
-              <h1>АТҮТ болон замын унаагаар зорчих үеийн аюулгүй ажиллагааны зааварчилгаа</h1>
-              <div className="meta">
-                <span>Хувилбар: 03</span>
-                <span>Шинэчилсэн огноо: 2026.09.01</span>
-              </div>
-            </div>
-          </header>
-
-          <form id="travelForm" onSubmit={submit}>
-            <Section step={steps[0]} number={1}>
+          <form
+            id="travelForm"
+            onSubmit={submit}
+            className="stage"
+            data-direction={stepDirection}
+            onInvalidCapture={handleInvalid}
+            onInputCapture={(e) => e.target.setCustomValidity?.("")}
+          >
+            <Section step={steps[0]} number={1} active={activeStep === 0}>
               <div className="field">
                 <span>Компани</span>
                 <div className="companyGrid" role="radiogroup" aria-label="Компани">
                   {companyOptions.map((company) => (
                     <label
                       key={company.value}
-                      className={`companyTile ${form.company === company.value ? "isSelected" : ""}`}
+                      className={`company-card ${form.company === company.value ? "isSelected" : ""}`}
+                      {...tilt}
                     >
                       <input
                         type="radio"
@@ -424,10 +493,10 @@ function App() {
                         checked={form.company === company.value}
                         onChange={updateForm}
                       />
-                      <span className="companyTileLogo">
+                      <span className="companyCardLogo">
                         <img src={company.logo} alt="" draggable="false" />
                       </span>
-                      <span className="companyTileName">{company.value}</span>
+                      <span className="companyCardName">{company.value}</span>
                     </label>
                   ))}
                 </div>
@@ -498,7 +567,7 @@ function App() {
               )}
             </Section>
 
-            <Section step={steps[1]} number={2}>
+            <Section step={steps[1]} number={2} active={activeStep === 1}>
               <div className="field">
                 <span>
                   Аялах тээврийн хэрэгсэл<em className="req"> *</em>
@@ -516,8 +585,8 @@ function App() {
                         checked={form.transport === value}
                         onChange={updateForm}
                       />
-                      <Icon size={20} />
                       <span>{label}</span>
+                      <Icon size={20} />
                     </label>
                   ))}
                 </div>
@@ -583,6 +652,7 @@ function App() {
             <Section
               step={steps[2]}
               number={3}
+              active={activeStep === 2}
               aside={<span className="countPill">{employees.length}/4</span>}
             >
               <p className="helper">Хамгийн ихдээ 4 ажилтан бүртгэх боломжтой.</p>
@@ -590,7 +660,6 @@ function App() {
               {employees.map((employee, index) => (
                 <div className="employeeCard" key={index}>
                   <div className="employeeHead">
-                    <span className="employeeAvatar">{index + 1}</span>
                     <strong>Ажилтан {index + 1}</strong>
                     {employees.length > 1 && (
                       <button
@@ -646,7 +715,7 @@ function App() {
               )}
             </Section>
 
-            <Section step={steps[3]} number={4}>
+            <Section step={steps[3]} number={4} active={activeStep === 3}>
               <button
                 type="button"
                 className={`safetyToggle ${showSafety ? "isOpen" : ""}`}
@@ -746,22 +815,60 @@ function App() {
               </strong>
               <span>{doneCount === steps.length ? "Илгээхэд бэлэн" : "Бүх хэсгийг бөглөнө үү"}</span>
             </div>
-            <button
-              className="btn btnPrimary submitBtn"
-              type="submit"
-              form="travelForm"
-              disabled={!accepted || sending}
-            >
-              {sending ? (
-                <>
-                  <span className="spinner" aria-hidden="true" /> Илгээж байна...
-                </>
-              ) : (
-                "Илгээх"
+            <div className="actionButtons">
+              {activeStep > 0 && (
+                <button type="button" className="btn btnGhost" onClick={() => goToStep(activeStep - 1)}>
+                  <ArrowLeft size={18} /> Өмнөх
+                </button>
               )}
-            </button>
+              {activeStep < steps.length - 1 && (
+                <button type="button" className="btn btnPrimary" onClick={goToNextStep}>
+                  Дараах <ArrowRight size={18} />
+                </button>
+              )}
+              <button
+                className="btn btnPrimary submitBtn"
+                type="submit"
+                form="travelForm"
+                hidden={activeStep < steps.length - 1}
+                disabled={!accepted || sending}
+                onClick={(e) => {
+                  clearInvalidMessages(e.currentTarget.form);
+                  invalidShown.current = false;
+                }}
+              >
+                {sending ? (
+                  <>
+                    <span className="spinner" aria-hidden="true" /> Илгээж байна...
+                  </>
+                ) : (
+                  "Илгээх"
+                )}
+              </button>
+            </div>
           </div>
         </main>
+
+        <aside className="sidebar">
+          <div className="sideCard">
+            <div className="sideProgressHead">
+              <span>Явц</span>
+              <strong>
+                {doneCount}/{steps.length}
+              </strong>
+            </div>
+            <div className="progressTrack">
+              <div className="progressFill" style={{ width: `${progress}%` }} />
+            </div>
+          </div>
+
+          <div className="sideCard">
+            <div className="emergencyHead">
+              <PhoneCall size={16} /> Яаралтай үед
+            </div>
+            <EmergencyList />
+          </div>
+        </aside>
       </div>
 
       {toast && (
@@ -781,7 +888,7 @@ function Footer() {
   return <footer className="siteFooter">Powered by Daniel Knight</footer>;
 }
 
-function AppBar({ company, progress }) {
+function AppBar({ company }) {
   return (
     <header className="appBar">
       <div className="appBarInner">
@@ -792,30 +899,30 @@ function AppBar({ company, progress }) {
           <strong>Аяллын зааварчилгаа</strong>
           <span>{company}</span>
         </div>
-        {progress !== undefined && <span className="appBarPct">{progress}%</span>}
+        <dl className="docControl">
+          <div>
+            <dt>Хувилбар</dt>
+            <dd>03</dd>
+          </div>
+          <div>
+            <dt>Шинэчилсэн огноо</dt>
+            <dd>2026.09.01</dd>
+          </div>
+        </dl>
       </div>
-      {progress !== undefined && (
-        <div className="appBarProgress">
-          <div className="progressFill" style={{ width: `${progress}%` }} />
-        </div>
-      )}
     </header>
   );
 }
 
-function Section({ step, number, aside, children }) {
-  const Icon = step.icon;
-
+function Section({ step, number, active, aside, children }) {
   return (
-    <section className="section" id={step.id}>
+    <section className={`section visual-panel ${step.done ? "isDone" : ""}`} id={step.id} hidden={!active}>
       <div className="sectionHead">
-        <span className={`sectionIcon ${step.done ? "isDone" : ""}`}>
-          {step.done ? <Check size={18} strokeWidth={3} /> : <Icon size={18} />}
-        </span>
-        <div className="sectionTitle">
-          <small>Алхам {number}</small>
-          <h2>{step.title}</h2>
-        </div>
+        <small>
+          Алхам {number}
+          {step.done && <Check size={14} strokeWidth={3} />}
+        </small>
+        <h2 tabIndex={-1}>{step.title}</h2>
         {aside}
       </div>
       <div className="sectionBody">{children}</div>
