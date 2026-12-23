@@ -902,11 +902,11 @@ function AppBar({ company }) {
         <dl className="docControl">
           <div>
             <dt>Хувилбар</dt>
-            <dd>03</dd>
+            <dd>04</dd>
           </div>
           <div>
             <dt>Шинэчилсэн огноо</dt>
-            <dd>2026.09.01</dd>
+            <dd>2027.01.01</dd>
           </div>
         </dl>
       </div>
